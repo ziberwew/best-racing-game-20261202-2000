@@ -1,106 +1,39 @@
 <!DOCTYPE html>
 <html lang="en">
 <head>
-  <meta charset="utf-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-  <meta name="theme-color" content="#101b24">
-  <title>CRIMSON CANYON GP — slipstream + drift-boost + pit-draft racing</title>
-  <style>
-    :root {
-      color-scheme: dark;
-      font-family: Arial, Helvetica, sans-serif;
-      background: #101b24;
-      color: #e9e4d4;
-    }
-    * {
-      box-sizing: border-box;
-    }
-    html {
-      min-width: 280px;
-      min-height: 100%;
-      background: #101b24;
-    }
-    body {
-      min-height: 100vh;
-      min-height: 100svh;
-      margin: 0;
-      padding: 18px 12px;
-      display: flex;
-      flex-direction: column;
-      align-items: center;
-      justify-content: center;
-      background:
-        radial-gradient(ellipse at 50% 12%, #27434a 0%, transparent 58%),
-        linear-gradient(160deg, #13232d 0%, #171a24 60%, #38252a 100%);
-    }
-    #game {
-      display: block;
-      flex: 0 0 auto;
-      width: min(1280px, 100%, calc((100svh - 88px) * 16 / 9));
-      max-width: 100%;
-      height: auto;
-      aspect-ratio: 16 / 9;
-      background: #192f39;
-      border: 1px solid #756044;
-      border-radius: 8px;
-      box-shadow: 0 22px 65px #0008, 0 0 38px #dc9f4010;
-      touch-action: none;
-      outline: none;
-    }
-    #game:focus-visible {
-      outline: 2px solid #f6cc73;
-      outline-offset: 4px;
-    }
-    #hint {
-      max-width: 1120px;
-      margin-top: 15px;
-      padding: 0 8px;
-      color: #b6c1bd;
-      font-size: 13px;
-      font-weight: bold;
-      line-height: 1.7;
-      text-align: center;
-      letter-spacing: 0.2px;
-    }
-    #hint b {
-      color: #f6cc73;
-    }
-    @media (max-width: 640px) {
-      body {
-        padding: 10px 6px;
-      }
-      #game {
-        border-radius: 4px;
-        width: 100%;
-      }
-      #hint {
-        margin-top: 10px;
-        font-size: 11px;
-      }
-    }
-    @media (prefers-reduced-motion: reduce) {
-      #game {
-        box-shadow: 0 10px 28px #0007;
-      }
-    }
-  </style>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>CRIMSON CANYON GP — slipstream + drift-boost + pit-draft racing</title>
+<style>
+  html, body {
+    margin: 0;
+    padding: 0;
+    background: #171019;
+    min-height: 100%;
+  }
+  body {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+  }
+  #game {
+    display: block;
+    width: 1280px;
+    height: 720px;
+    max-width: 100vw;
+    max-height: 100vh;
+    background: #241a20;
+  }
+  noscript p {
+    color: #f5eeda;
+    font: 16px system-ui, sans-serif;
+    text-align: center;
+  }
+</style>
 </head>
 <body>
-  <canvas id="game" width="1280" height="720" aria-label="Crimson Canyon GP racing game">
-    CRIMSON CANYON GP requires a browser with canvas and JavaScript enabled.
-  </canvas>
-  <div id="hint">
-    <b>↑ / W</b> throttle &nbsp;·&nbsp;
-    <b>↓ / S</b> brake &nbsp;·&nbsp;
-    <b>← → / A D</b> steer &nbsp;·&nbsp;
-    <b>SPACE</b> boost &nbsp;·&nbsp;
-    Corner hard to drift &nbsp;·&nbsp;
-    Draft rivals for slipstream &nbsp;·&nbsp;
-    <b>1–3 / CLICK</b> pit card &nbsp;·&nbsp;
-    <b>1 / 2</b> track &nbsp;·&nbsp;
-    <b>C</b> chassis &nbsp;·&nbsp;
-    <b>R</b> restart
-  </div>
-  <script type="module" src="./src/main.js"></script>
+<canvas id="game" width="1280" height="720"></canvas>
+<noscript><p>CRIMSON CANYON GP needs JavaScript to race.</p></noscript>
+<script type="module" src="./src/main.js"></script>
 </body>
 </html>
