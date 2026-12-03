@@ -1,165 +1,140 @@
-// CRIMSON CANYON GP — headless playthrough self-test (Node, no DOM).
-// Drives the pure simulation (game/src/sim.js) through scripted inputs and
-// proves: a WIN (good autopilot finishes 3 laps), a LOSE (idle driver never
-// finishes a lap — the game does not auto-win), and determinism (same seed +
-// inputs -> identical results).
-// Usage: node tests/sim-test.mjs   (exit 0 only if WIN + LOSE + determinism pass)
+// CRIMSON CANYON GP — self-test headless (Node, tanpa DOM).
+// Menyetir simulasi murni (game/src/sim.js) dengan autopilot dan membuktikan:
+// WIN di Canyon & Ridge & dua chassis, LOSE untuk pengemudi diam, dan
+// determinisme (seed sama -> hasil sama persis).
+// Pakai: node tests/sim-test.mjs  (exit 0 hanya bila semua lolos)
+
 import { createWorld, stepWorld, playerCar, racePosition } from '../game/src/sim.js';
-import { trackPointAt } from '../game/src/track.js';
+import { trackPointAt, angleDiff } from '../game/src/track.js';
+import { CORNER_LAT_ACCEL } from '../game/src/config.js';
 
 const DT = 1 / 60;
-const NOOP = { up: false, down: false, left: false, right: false, boost: false, boostEdge: false, anyEdge: false, pitPick: null, restartEdge: false };
+const IDLE = {
+  up: false, down: false, left: false, right: false,
+  boost: false, boostEdge: false, anyEdge: false,
+  pitPick: null, restartEdge: false,
+};
 
-function angleDiff(a, b) {
-  let d = a - b;
-  while (d > Math.PI) d -= Math.PI * 2;
-  while (d < -Math.PI) d += Math.PI * 2;
-  return d;
-}
-
-// Good autopilot: steer toward a lookahead point on the racing line, full
-// throttle, brake for sharp curvature ahead, boost on straights, pick the
-// first pit card (top speed) when offered.
-function botInput(world) {
+// Autopilot: bidik titik 320 px di depan garis balap, rem bila tikungan
+// di depan lebih tajam dari kecepatan, boost di lurusan, ambil kartu
+// pertama saat pit. Setir on/off dengan deadzone kecil.
+function drive(world) {
   const car = playerCar(world);
-  if (world.state === 'pit') return { ...NOOP, pitPick: 0 };
-  if (world.state !== 'race') return { ...NOOP, up: true };
-  const ahead = trackPointAt(world.track, car.progress + 300);
-  const aheadFar = trackPointAt(world.track, car.progress + 700);
-  const want = Math.atan2(ahead.y - car.y, ahead.x - car.x);
+  if (world.state === 'pit') return { ...IDLE, pitPick: 0 };
+  if (world.state !== 'race') return { ...IDLE, up: true };
+  const near = trackPointAt(world.track, car.distance + 320);
+  const far = trackPointAt(world.track, car.distance + 750);
+  const want = Math.atan2(near.y - car.y, near.x - car.x);
   const diff = angleDiff(want, car.angle);
-  const curve = Math.abs(angleDiff(aheadFar.angle, ahead.angle));
-  const left = diff < -0.06;
-  const right = diff > 0.06;
-  // Brake for sharp curvature AND when facing away from the racing line:
-  // at speed, a wrong-way car must slow before it can turn around instead
-  // of fishtailing down the track backwards (lancer, -8% grip, on boost).
-  const brake = (curve > 0.55 && car.speed > 300) || (Math.abs(diff) > 1.1 && car.speed > 220);
-  const wrongWay = Math.abs(diff) > 1.5;
-  const straight = curve < 0.12;
-  // Never boost while facing the wrong way: boosting backwards is what
-  // traps the car in the backward-driving spiral (verified: without this
-  // veto the Lancer never finishes; with it, P8 in 143.94 s).
-  const boost = straight && car.boost >= 60 && !wrongWay;
+  const bend = Math.abs(angleDiff(far.angle, near.angle));
+  const kappa = bend / 430;
+  const cornerCap = Math.sqrt(CORNER_LAT_ACCEL / Math.max(kappa, 0.00008));
+  const tooFast = car.speed > cornerCap + 8;
+  const facingAway = Math.abs(diff) > 1.1 && car.speed > 220;
+  const brake = tooFast || facingAway;
+  const straight = bend < 0.1;
+  const boost = straight && car.boost >= 60 && Math.abs(diff) < 1.5;
   return {
-    ...NOOP,
+    ...IDLE,
     up: !brake,
     down: brake,
-    left,
-    right,
+    left: diff < -0.05,
+    right: diff > 0.05,
     boost,
-    boostEdge: boost && !botInput._wasBoost,
+    boostEdge: boost && !drive._wasBoost,
   };
 }
-botInput._wasBoost = false;
+drive._wasBoost = false;
 
-function run(seed, bot, maxSeconds = 420, trackId, chassisId) {
+function run(seed, autopilot, maxSeconds = 420, trackId, chassisId) {
   const world = createWorld(seed, { trackId, chassisId });
-  const maxTicks = Math.floor(maxSeconds / DT);
-  let lastBoost = false;
-  for (let i = 0; i < maxTicks; i++) {
-    let input = bot ? botInput(world) : { ...NOOP };
-    if (bot) {
-      input.boostEdge = input.boost && !lastBoost;
-      lastBoost = input.boost;
+  const steps = Math.floor(maxSeconds / DT);
+  let prevBoost = false;
+  for (let i = 0; i < steps; i++) {
+    const input = autopilot ? drive(world) : { ...IDLE };
+    if (autopilot) {
+      input.boostEdge = input.boost && !prevBoost;
+      prevBoost = input.boost;
     }
+    drive._wasBoost = input.boost;
     stepWorld(world, input, DT);
     if (world.state === 'finish') return world;
   }
-  return world; // timed out without finishing
+  return world;
 }
 
-// ---------- WIN RUN (Canyon Loop) ----------
-const win = run(20261202, true);
-const winCar = playerCar(win);
-console.log('WIN run :', JSON.stringify({
-  track: 'canyon', state: win.state, lap: winCar.lap, position: win.playerFinal?.position,
-  totalTime: win.playerFinal?.totalTime, bestLap: win.playerFinal?.bestLap,
-  overtakes: winCar.overtakes, score: Math.round(winCar.score),
-  medal: win.playerFinal?.medal, time: +win.time.toFixed(1),
-}));
-if (win.state !== 'finish' || !win.playerFinal || win.playerFinal.position > 3) {
-  console.error('FAIL: WIN run did not finish top 3 (state=' + win.state + ', position=' + win.playerFinal?.position + ')');
+function summarize(label, world) {
+  const car = playerCar(world);
+  const fin = world.playerFinal;
+  const line = {
+    track: world.trackId, state: world.state, lap: car.lap,
+    position: fin?.position ?? racePosition(world),
+    totalTime: fin?.totalTime ?? null,
+    bestLap: fin?.bestLap ?? null,
+    overtakes: car.overtakes, nearMiss: car.nearMiss,
+    score: Math.round(car.score), medal: fin?.medal ?? null,
+    raceTime: +world.raceTime.toFixed(1),
+    trackLength: Math.round(world.track.length),
+  };
+  console.log(`${label}:`, JSON.stringify(line));
+  return line;
+}
+
+function fail(msg) {
+  console.error(`FAIL: ${msg}`);
   process.exit(1);
 }
 
-// ---------- WIN RUN 2 (Ember Ridge — second circuit) ----------
-const win2 = run(20261203, true, 420, 'ridge');
-const win2Car = playerCar(win2);
-console.log('WIN run2:', JSON.stringify({
-  track: 'ridge', state: win2.state, lap: win2Car.lap, position: win2.playerFinal?.position,
-  totalTime: win2.playerFinal?.totalTime, bestLap: win2.playerFinal?.bestLap,
-  overtakes: win2Car.overtakes, score: Math.round(win2Car.score),
-  medal: win2.playerFinal?.medal, time: +win2.time.toFixed(1),
-}));
-if (win2.state !== 'finish' || !win2.playerFinal || win2.playerFinal.position > 3) {
-  console.error('FAIL: WIN run2 (ridge) did not finish top 3 (state=' + win2.state + ', position=' + win2.playerFinal?.position + ')');
-  process.exit(1);
+// --- WIN: Canyon Loop, Dart ---
+const canyon = run(20261202, true);
+const canyonOut = summarize('WIN canyon ', canyon);
+if (canyon.state !== 'finish' || !canyon.playerFinal || canyon.playerFinal.position > 3) {
+  fail(`WIN canyon tidak finis 3 besar (state=${canyon.state}, pos=${canyon.playerFinal?.position})`);
 }
 
-// ---------- WIN RUN 3 (Lancer chassis — handling tradeoff proves out) ----------
-const win3 = run(20261204, true, 420, 'canyon', 'lancer');
-const win3Car = playerCar(win3);
-console.log('WIN run3:', JSON.stringify({
-  track: 'canyon', chassis: 'lancer', state: win3.state, lap: win3Car.lap, position: win3.playerFinal?.position,
-  totalTime: win3.playerFinal?.totalTime, bestLap: win3.playerFinal?.bestLap,
-  overtakes: win3Car.overtakes, score: Math.round(win3Car.score),
-  medal: win3.playerFinal?.medal, time: +win3.time.toFixed(1),
-}));
-if (win3.state !== 'finish' || !win3.playerFinal) {
-  console.error('FAIL: run3 (lancer) did not finish (state=' + win3.state + ')');
-  process.exit(1);
-}
-// Note: the lancer is the hard chassis — the autopilot finishes it (P8 here)
-// because its bang-bang steering triggers drift on every corner of the
-// twisty middle section and the -8% grip slide scrubs ~60% of its pace
-// there (t=15-100 s: 400-800 px/5 s vs the Dart's 1600-1900), plus one
-// ~5-10 s wrong-way incident at t~95 s. Its clean lap 3 runs at Dart pace
-// (best lap 29.16 s vs Dart 27.90 s, 4.5% off), and the Kestrel wins P1 —
-// so the loss is the demonstration controller's driving style, not the
-// chassis. A human braking earlier and steering smoothly keeps the +7%
-// top speed on the long straight. The assertion is completion + distinct
-// handling, not a podium.
-
-// ---------- WIN RUN 4 (Kestrel chassis — the middle chassis wins) ----------
-const win4 = run(20261204, true, 420, 'canyon', 'kestrel');
-const win4Car = playerCar(win4);
-console.log('WIN run4:', JSON.stringify({
-  track: 'canyon', chassis: 'kestrel', state: win4.state, lap: win4Car.lap, position: win4.playerFinal?.position,
-  totalTime: win4.playerFinal?.totalTime, bestLap: win4.playerFinal?.bestLap,
-  overtakes: win4Car.overtakes, score: Math.round(win4Car.score),
-  medal: win4.playerFinal?.medal, time: +win4.time.toFixed(1),
-}));
-if (win4.state !== 'finish' || !win4.playerFinal || win4.playerFinal.position > 3) {
-  console.error('FAIL: run4 (kestrel) did not finish top 3 (state=' + win4.state + ', position=' + win4.playerFinal?.position + ')');
-  process.exit(1);
+// --- WIN: Ember Ridge, sirkuit kedua ---
+const ridge = run(20261203, true, 420, 'ridge');
+summarize('WIN ridge  ', ridge);
+if (ridge.state !== 'finish' || !ridge.playerFinal || ridge.playerFinal.position > 3) {
+  fail(`WIN ridge tidak finis 3 besar (state=${ridge.state}, pos=${ridge.playerFinal?.position})`);
 }
 
-// ---------- LOSE RUN (idle driver) ----------
-const lose = run(777, false, 120);
-const loseCar = playerCar(lose);
-console.log('LOSE run:', JSON.stringify({
-  state: lose.state, lap: loseCar.lap, progress: Math.round(loseCar.progress),
-  score: Math.round(loseCar.score), time: +lose.time.toFixed(1),
-}));
-if (lose.state === 'finish' || loseCar.lap > 1 || loseCar.progress > 500) {
-  console.error('FAIL: idle driver finished or progressed — game auto-wins');
-  process.exit(1);
+// --- WIN: Lancer — chassis sulit harus tetap bisa finis ---
+const lancer = run(20261204, true, 420, 'canyon', 'lancer');
+summarize('WIN lancer ', lancer);
+if (lancer.state !== 'finish' || !lancer.playerFinal) {
+  fail(`Lancer tidak finis (state=${lancer.state})`);
 }
 
-// ---------- DETERMINISM ----------
-const a = run(4242, true);
-const b = run(4242, true);
-const same = Math.round(playerCar(a).score) === Math.round(playerCar(b).score)
-  && a.playerFinal?.totalTime === b.playerFinal?.totalTime
-  && a.playerFinal?.position === b.playerFinal?.position;
+// --- WIN: Kestrel — chassis tengah harus menang ---
+const kestrel = run(20261204, true, 420, 'canyon', 'kestrel');
+summarize('WIN kestrel', kestrel);
+if (kestrel.state !== 'finish' || !kestrel.playerFinal || kestrel.playerFinal.position > 3) {
+  fail(`Kestrel tidak finis 3 besar (state=${kestrel.state}, pos=${kestrel.playerFinal?.position})`);
+}
+
+// --- LOSE: pengemudi diam tidak boleh menang sendiri ---
+const idle = run(777, false, 120);
+const idleCar = playerCar(idle);
+console.log('LOSE idle  :', JSON.stringify({
+  state: idle.state, lap: idleCar.lap,
+  progress: Math.round(idleCar.distance - idleCar.startDistance),
+  score: Math.round(idleCar.score), raceTime: +idle.raceTime.toFixed(1),
+}));
+if (idle.state === 'finish' || idleCar.lap > 1 || (idleCar.distance - idleCar.startDistance) > 500) {
+  fail('pengemudi diam finis / maju — game auto-win');
+}
+
+// --- DETERMINISME: seed sama -> skor, waktu, posisi sama ---
+const first = run(4242, true);
+const second = run(4242, true);
+const identical = Math.round(playerCar(first).score) === Math.round(playerCar(second).score)
+  && first.playerFinal?.totalTime === second.playerFinal?.totalTime
+  && first.playerFinal?.position === second.playerFinal?.position;
 console.log('DETERMINISM:', JSON.stringify({
-  scoreA: Math.round(playerCar(a).score), scoreB: Math.round(playerCar(b).score),
-  timeA: a.playerFinal?.totalTime, timeB: b.playerFinal?.totalTime, same,
+  scoreA: Math.round(playerCar(first).score), scoreB: Math.round(playerCar(second).score),
+  timeA: first.playerFinal?.totalTime, timeB: second.playerFinal?.totalTime, identical,
 }));
-if (!same) {
-  console.error('FAIL: same seed + inputs gave different results');
-  process.exit(1);
-}
+if (!identical) fail('seed sama memberi hasil berbeda');
 
-console.log('SIM-TEST PASS: WIN + WIN-ridge + WIN-lancer + WIN-kestrel + LOSE + determinism');
+console.log('SIM-TEST PASS: WIN canyon + WIN ridge + WIN lancer + WIN kestrel + LOSE + determinism');
