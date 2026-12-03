@@ -1,362 +1,314 @@
-// CRIMSON CANYON GP — pure race simulation (no DOM, no canvas, no audio).
-// Owns the world: countdown -> race -> pit draft -> finish. The per-car
-// physics live in racers.js; this file only stages the race, offers pit
-// cards, and settles the result. Deterministic given seed + inputs.
+// Dunia balapan murni (tanpa DOM): state machine countdown -> race ->
+// pit -> finish, peringkat, lap, skor, dan efek visual deterministik.
+// Satu-satunya yang dibaca sim-test & main.js — perilaku di sini yang
+// menentukan angka-angka gate (P1 ~89 dtk Canyon, ~83 dtk Ridge).
+
 import {
-  BOOST,
-  CHASSIS,
-  COLORS,
-  EVENT_BOOST,
-  EVENT_DRIFT,
-  EVENT_FINISH,
-  EVENT_LAP,
-  EVENT_OVERTAKE,
-  EVENT_PIT,
-  LAPS,
-  MEDALS,
-  PIT_CARDS,
-  RIVALS,
-  SCORING,
-  STEP,
-  TRACK_POINTS,
-  TRACKS,
-  TUNING_TRACKS,
-} from "./config.js";
-import { hashSeed, mulberry32 } from "./random.js";
-import { buildTrack, trackPointAt } from "./track.js";
+  TRACKS, CHASSIS, RIVALS, TOTAL_LAPS, COUNTDOWN_SECONDS, CAR_COUNT,
+  PIT_ROTATION, TUNING_PATHS, SCORE_OVERTAKE, SCORE_NEAR_MISS,
+  SCORE_FINISH_BONUS, SCORE_PER_SPOT, SCORE_BEST_LAP_BASE,
+  SCORE_BEST_LAP_RATE, SLIP_OVERTAKE_BONUS,
+} from './config.js';
+import { buildTrack } from './track.js';
+import { mulberry32 } from './random.js';
 import {
-  racePosition,
-  updatePlayer,
-  updateRivals,
-} from "./racers.js";
+  makeCar, freshTuning, stepPlayerCar, stepRivalCar,
+  applyPitCard,
+} from './racers.js';
 
-export {
-  EVENT_LAP,
-  EVENT_FINISH,
-  EVENT_OVERTAKE,
-  EVENT_PIT,
-  EVENT_BOOST,
-  EVENT_DRIFT,
-  racePosition,
-};
+// --- Skor & medal --------------------------------------------------------
 
-const PLAYER_DEF = {
-  name: "YOU",
-  color: "#d93749",
-  number: 1,
-  pace: 1,
-  offset: 0,
-  shape: "dart",
-};
-
-const COUNTDOWN_SECONDS = 3.2;
-const FINISH_SETTLE_SECONDS = 8;
-
-function normalizeSeed(seed) {
-  if (typeof seed === "number" && Number.isFinite(seed)) {
-    return seed >>> 0;
-  }
-  return hashSeed(String(seed));
+export function medalFor(position, finished) {
+  if (!finished) return 'C';
+  if (position === 1) return 'S';
+  if (position <= 3) return 'A';
+  return 'B';
 }
 
-function clamp(value, minimum, maximum) {
-  return Math.max(minimum, Math.min(maximum, value));
+function liveScore(car) {
+  // Poin balapan yang terlihat di HUD: hanya aksi (overtake, near-miss,
+  // slip-pass). Bonus posisi / best lap / finis ditambah saat finis.
+  return Math.round(
+    SCORE_OVERTAKE * car.overtakes
+    + SCORE_NEAR_MISS * car.nearMiss
+    + SLIP_OVERTAKE_BONUS * car.slipPasses,
+  );
 }
 
-function makeCar(track, definition, slot, isPlayer) {
-  const row = Math.floor(slot / 2);
-  const column = slot % 2;
-  const progress = -42 - row * 48 - column * 18;
-  const lateral = column === 0 ? -27 : 27;
-  const point = trackPointAt(track, progress);
-  return {
-    x: point.x - Math.sin(point.angle) * lateral,
-    y: point.y + Math.cos(point.angle) * lateral,
-    angle: point.angle,
-    speed: 0,
-    lap: 1,
-    progress,
-    finished: false,
-    finishTime: 0,
-    color: definition.color,
-    name: definition.name,
-    number: definition.number,
-    offset: lateral,
-    pace: definition.pace,
-    shape: definition.shape,
-    isPlayer,
-    boost: 0,
-    boosting: false,
-    drifting: false,
-    slip: 0,
-    slipLocked: false,
-    offTrack: false,
-    lapStartTime: 0,
-    lastLapTime: 0,
-    bestLap: null,
-    overtakes: 0,
-    nearMiss: 0,
-    score: 0,
-    smoke: [],
-    skid: [],
-    _trackIndex: point.index,
-    _trackDistance: point.distance,
-    _lateral: lateral,
-    _curvature: point.curvature,
-    _completedLaps: 0,
-    _lastPosition: 8,
-    _rivalGaps: {},
-    _nearMissed: {},
-    _steer: 0,
-    _vx: 0,
-    _vy: 0,
-    _scrapeCooldown: 0,
-  };
+function finishScore(car, position) {
+  const bestBonus = car.bestLap === null
+    ? 0
+    : Math.max(0, SCORE_BEST_LAP_BASE - car.bestLap) * SCORE_BEST_LAP_RATE;
+  return liveScore(car)
+    + SCORE_FINISH_BONUS
+    + SCORE_PER_SPOT * (CAR_COUNT + 1 - position)
+    + Math.round(bestBonus);
 }
 
-// Three distinct tuning cards for the next pit stop: the tier offered is the
-// driver's current tier + 1 on that track (capped at tier 5).
-function offerPitCards(world) {
-  const rng = world._cardRng;
-  const tracks = [...TUNING_TRACKS];
-  for (let i = tracks.length - 1; i > 0; i -= 1) {
-    const j = Math.floor(rng() * (i + 1));
-    [tracks[i], tracks[j]] = [tracks[j], tracks[i]];
-  }
-  const cards = tracks.slice(0, 3).map((track) => {
-    const level = clamp(world.tuningLevels[track.stat] || 0, 0, 4);
-    const tier = level + 1;
-    return PIT_CARDS.find((c) => c.stat === track.stat && c.tier === tier)
-      || PIT_CARDS.find((c) => c.stat === track.stat);
-  });
-  world.pitCards = cards;
-  world.pitChoice = cards;
-  return cards;
-}
+// --- Pembuatan dunia ------------------------------------------------------
 
-function medalFor(position, bestLap) {
-  if (position <= (MEDALS.gold ?? 1)) return "S";
-  if (position <= (MEDALS.silver ?? 3)) return "A";
-  if (position <= (MEDALS.bronze ?? 5)) return "B";
-  return "C";
-}
+export function createWorld(seed, opts = {}) {
+  const trackId = opts.trackId ?? 'canyon';
+  const chassisId = opts.chassisId ?? 'dart';
+  const def = TRACKS[trackId] ?? TRACKS.canyon;
+  const track = buildTrack(def);
+  const chassis = CHASSIS[chassisId] ?? CHASSIS.dart;
+  const rng = mulberry32(seed >>> 0);
 
-function settleFinish(world) {
-  const player = playerCar(world);
-  const position = racePosition(world, player);
-  // finalizePlayer (racers.js) already added the win bonus at the line.
-  world.playerFinal = {
-    position,
-    totalTime: player.finishTime,
-    bestLap: player.bestLap,
-    overtakes: player.overtakes,
-    medal: medalFor(position, player.bestLap),
-    score: Math.round(player.score),
-  };
-  world.state = "finish";
-}
-
-export function trackDef(trackId) {
-  const list = Array.isArray(TRACKS) && TRACKS.length > 0
-    ? TRACKS
-    : [{ id: "canyon", name: "CRIMSON CANYON", points: TRACK_POINTS }];
-  return list.find((t) => t.id === trackId) || list[0];
-}
-
-export function chassisDef(chassisId) {
-  const list = Array.isArray(CHASSIS) && CHASSIS.length > 0
-    ? CHASSIS
-    : [{ id: "dart", name: "CRIMSON DART", topSpeed: 1, accel: 1, grip: 1, shape: "dart" }];
-  return list.find((c) => c.id === chassisId) || list[0];
-}
-
-// Effective handling = pit tuning x chassis multipliers. Pit tuning stays
-// pure in world.tuning (shown on the pit screen); physics reads _effTuning.
-export function effectiveTuning(world) {
-  const t = world.tuning;
-  const c = world.chassis || { topSpeed: 1, accel: 1, grip: 1 };
-  return {
-    topSpeed: t.topSpeed * c.topSpeed,
-    accel: t.accel * c.accel,
-    grip: t.grip * c.grip,
-    boostCap: t.boostCap,
-    slip: t.slip,
-  };
-}
-
-export function createWorld(seed, options) {
-  const clean = normalizeSeed(seed);
-  const trackId = typeof options === "string"
-    ? options
-    : options?.trackId || "canyon";
-  const def = trackDef(trackId);
-  const chassisId = typeof options === "string"
-    ? "dart"
-    : options?.chassisId || "dart";
-  const chassis = chassisDef(chassisId);
-  const track = buildTrack(def.points);
-  const rng = mulberry32(clean);
-  const cars = [makeCar(track, PLAYER_DEF, 7, true)];
-  cars[0].shape = chassis.shape;
-  for (let i = 0; i < RIVALS.length; i += 1) {
-    cars.push(makeCar(track, RIVALS[i], i, false));
-  }
   const world = {
-    seed: clean,
-    trackId: def.id,
-    trackName: def.name,
-    chassisId: chassis.id,
-    chassisName: chassis.name,
-    chassis,
+    seed,
+    trackId,
     track,
-    cars,
-    state: "countdown",
+    chassisId,
+    rng,
+    state: 'countdown',
     countdown: COUNTDOWN_SECONDS,
-    time: 0,
-    raceTime: 0,
-    elapsedTime: 0,
-    lap: 1,
-    events: 0,
-    message: [],
-    tuning: { topSpeed: 1, accel: 1, grip: 1, boostCap: 1, slip: 1 },
-    tuningLevels: { topSpeed: 0, accel: 0, grip: 0, boostCap: 0, slip: 0 },
-    pitCards: [],
-    pitChoice: null,
-    pitCompletedLap: 0,
+    time: 0, // waktu total sejak dunia dibuat
+    raceTime: 0, // waktu balapan (countdown & pit tidak dihitung)
+    cars: [],
+    feed: [], // { text, at } — pesan mengambang untuk HUD
+    skids: [], // { x, y, angle, life }
+    smoke: [], // { x, y, vx, vy, life, size, dust }
+    pitCards: null,
+    pitLap: 0,
     playerFinal: null,
-    winner: null,
-    bestLap: null,
-    goTTL: 0,
-    padCooldown: 0,
-    mouseX: -1,
-    mouseY: -1,
-    _fxRng: rng,
-    _cardRng: mulberry32(clean ^ 0x9e3779b9),
-    _finishStartedTime: null,
-    _pitOfferedForLap: 0,
+    wrongWay: false,
   };
-  offerPitCards(world);
+
+  // Efek visual (dipanggil racers.js): asap ban & debu, deterministik.
+  world.spawnSmoke = (car, count, dt, dust = false) => {
+    for (let i = 0; i < count; i++) {
+      if (world.smoke.length > 140) world.smoke.shift();
+      const back = -16;
+      const bx = car.x + Math.cos(car.angle) * back + (rng() - 0.5) * 14;
+      const by = car.y + Math.sin(car.angle) * back + (rng() - 0.5) * 14;
+      world.smoke.push({
+        x: bx, y: by,
+        vx: (rng() - 0.5) * 30 - Math.cos(car.angle) * car.speed * 0.12,
+        vy: (rng() - 0.5) * 30 - Math.sin(car.angle) * car.speed * 0.12,
+        life: 0.9, size: dust ? 9 + rng() * 8 : 6 + rng() * 7, dust,
+      });
+    }
+  };
+  world.spawnSkid = (car) => {
+    if (world.skids.length > 420) world.skids.shift();
+    world.skids.push({ x: car.x, y: car.y, angle: car.angle, life: 1 });
+  };
+
+  // Grid: 4 baris x 2 kolom, pemain di baris terakhir (P8).
+  const grid = [];
+  for (let row = 0; row < 4; row++) {
+    for (let col = 0; col < 2; col++) grid.push({ row, col });
+  }
+  // Acak urutan rival di grid (seeded) — pemain tetap terakhir.
+  const order = [...RIVALS];
+  for (let i = order.length - 1; i > 0; i--) {
+    const j = Math.floor(rng() * (i + 1));
+    [order[i], order[j]] = [order[j], order[i]];
+  }
+  order.forEach((rival, i) => {
+    const slot = grid[i];
+    const car = makeCar(track, {
+      id: rival.id, name: rival.name, color: rival.color,
+      pace: rival.pace, gridRow: slot.row, gridCol: slot.col,
+    });
+    car.chassis = { top: 1, accel: 1, grip: 1 };
+    car.tuning = freshTuning();
+    world.cars.push(car);
+  });
+  const playerSlot = grid[7];
+  const player = makeCar(track, {
+    id: 'you', name: 'YOU', color: chassis.color, isPlayer: true,
+    gridRow: playerSlot.row, gridCol: playerSlot.col, chassisId,
+  });
+  player.chassis = chassis;
+  player.tuning = freshTuning();
+  world.cars.push(player);
+  world.player = player;
+  // Semua rival mulai di depan pemain (grid baris 0-2 vs baris 3).
+  player._aheadOf = {};
+  for (const car of world.cars) {
+    if (!car.isPlayer) player._aheadOf[car.id] = true;
+  }
+
   return world;
 }
 
 export function playerCar(world) {
-  return world.cars[0];
+  return world.player;
 }
 
-export function applyPitCard(world, index) {
-  const cards = world.pitChoice || world.pitCards || [];
-  const card = cards[index];
-  if (!card || world.state !== "pit") return false;
-  const stat = card.stat;
-  const bonus = card.bonus || card.perTier || 0.06;
-  world.tuning[stat] = (world.tuning[stat] || 1) * (1 + bonus);
-  world.tuningLevels[stat] = clamp((world.tuningLevels[stat] || 0) + 1, 0, 5);
-  world.message.push({
-    text: `TUNED: ${card.name} +${Math.round(bonus * 100)}%`,
-    x: playerCar(world).x,
-    y: playerCar(world).y - 42,
-    ttl: 2,
-    color: COLORS.gold,
+// Peringkat pemain saat ini (1 = terdepan), dari (lap, distance).
+export function racePosition(world) {
+  const ranked = [...world.cars].sort((a, b) => {
+    if (a.lap !== b.lap) return b.lap - a.lap;
+    return b.distance - a.distance;
   });
-  world.pitChoice = cards;
-  world.state = "race";
-  return true;
+  return ranked.findIndex((c) => c.isPlayer) + 1;
 }
 
-function ageEffects(world, dt) {
-  for (const car of world.cars) {
-    for (const puff of car.smoke) puff.ttl -= dt;
-    car.smoke = car.smoke.filter((p) => p.ttl > 0);
-    for (const mark of car.skid) mark.ttl -= dt;
-    car.skid = car.skid.filter((m) => m.ttl > 0);
-  }
-  for (const msg of world.message) msg.ttl -= dt;
-  world.message = world.message.filter((m) => m.ttl > 0);
-  if (world.goTTL > 0) world.goTTL = Math.max(0, world.goTTL - dt);
+function rankAll(world) {
+  return [...world.cars].sort((a, b) => {
+    if (a.lap !== b.lap) return b.lap - a.lap;
+    return b.distance - a.distance;
+  });
 }
 
-function validPick(input) {
-  const pick = input ? input.pitPick : null;
-  return Number.isInteger(pick) && pick >= 0 && pick <= 2 ? pick : -1;
+function pushFeed(world, text) {
+  world.feed.push({ text, at: world.raceTime });
+  if (world.feed.length > 8) world.feed.shift();
 }
+
+// --- Satu langkah simulasi ------------------------------------------------
 
 export function stepWorld(world, input, dt) {
-  if (!world || !Number.isFinite(dt) || dt <= 0) return world;
-  dt = Math.min(dt, 1 / 20);
-  input = input || {};
-  world.events = 0;
-
-  if (input.restartEdge) {
-    const fresh = createWorld(world.seed, { trackId: world.trackId || "canyon", chassisId: world.chassisId || "dart" });
-    for (const key of Object.keys(world)) delete world[key];
-    Object.assign(world, fresh);
-    return world;
-  }
-
-  if (world.state === "countdown") {
-    world.countdown -= dt;
-    ageEffects(world, dt);
-    if (world.countdown <= 0) {
-      world.countdown = 0;
-      world.state = "race";
-      world.message.push({
-        text: "GO!",
-        x: playerCar(world).x,
-        y: playerCar(world).y - 60,
-        ttl: 0.9,
-        color: COLORS.gold,
-      });
-    }
-    return world;
-  }
-
-  if (world.state === "pit") {
-    const pick = validPick(input);
-    if (pick >= 0) applyPitCard(world, pick);
-    ageEffects(world, dt);
-    return world;
-  }
-
-  if (world.state === "finish") {
-    ageEffects(world, dt);
-    return world;
-  }
-
-  // Race.
   world.time += dt;
-  world.raceTime = world.time;
-  world.elapsedTime = world.time;
-  world.padCooldown = Math.max(0, (world.padCooldown || 0) - dt);
-  world._effTuning = effectiveTuning(world);
-  const player = playerCar(world);
-  const completedBefore = player._completedLaps || 0;
-  updatePlayer(world, player, input, dt, world.track);
-  updateRivals(world, dt, world.track);
-  world.lap = player.lap;
-  world.bestLap = player.bestLap;
-  ageEffects(world, dt);
 
-  const completed = player._completedLaps || 0;
-  if (
-    (world.events & EVENT_LAP) !== 0 &&
-    completed > completedBefore &&
-    completed < LAPS &&
-    world._pitOfferedForLap !== completed
-  ) {
-    world._pitOfferedForLap = completed;
-    world.pitCompletedLap = completed;
-    offerPitCards(world);
-    world.events |= EVENT_PIT;
-    world.state = "pit";
-    return world;
+  if (world.state === 'countdown') {
+    world.countdown -= dt;
+    if (world.countdown <= 0) {
+      world.state = 'race';
+      for (const car of world.cars) car.lapStart = 0;
+      pushFeed(world, 'GO!');
+    }
+    return;
   }
 
-  if (player.finished) {
-    const settled =
-      world._finishStartedTime !== null &&
-      world.time - world._finishStartedTime > FINISH_SETTLE_SECONDS;
-    const allDone = world.cars.every((c) => c.finished);
-    if (settled || allDone) settleFinish(world);
+  if (world.state === 'pit') {
+    // Jam balapan berhenti saat pit — pilih kartu, lalu lanjut.
+    if (input.pitPick !== null && input.pitPick !== undefined
+      && world.pitCards && input.pitPick < world.pitCards.length) {
+      const card = world.pitCards[input.pitPick];
+      applyPitCard(world.player, card);
+      pushFeed(world, `${TUNING_PATHS[card.path].name} ${'I'.repeat(card.tier)}!`);
+      world.pitCards = null;
+      world.state = 'race';
+    }
+    return;
   }
-  return world;
+
+  if (world.state === 'finish') return;
+
+  // --- race ---
+  world.raceTime += dt;
+  const player = world.player;
+
+  stepPlayerCar(world, player, input, dt);
+  for (const car of world.cars) {
+    if (!car.isPlayer) stepRivalCar(world, car, dt);
+  }
+
+  // Peringkat untuk HUD.
+  const ranked = rankAll(world);
+  ranked.forEach((car, i) => { car.rank = i + 1; });
+  const rank = player.rank;
+
+  // Overtake dengan histeresis per rival: rival dihitung "dilewati" hanya
+  // bila celah (lap, distance) melewati -60 px, dan kembali "di depan"
+  // bila melewati +60 px — jadi goyangan posisi di pack rapat tidak
+  // dihitung berkali-kali.
+  for (const other of world.cars) {
+    if (other.isPlayer) continue;
+    const gap = (other.lap - player.lap) * world.track.length
+      + (other.distance - player.distance);
+    if (player._aheadOf[other.id] && gap < -60) {
+      player._aheadOf[other.id] = false;
+      player.overtakes += 1;
+      if (player.slipTimer > 0) {
+        player.slipPasses += 1;
+        pushFeed(world, `OVERTAKE +${SLIP_OVERTAKE_BONUS}`);
+      } else {
+        pushFeed(world, `P${rank} — OVERTAKE +${SCORE_OVERTAKE}`);
+      }
+    } else if (!player._aheadOf[other.id] && gap > 60) {
+      player._aheadOf[other.id] = true;
+    }
+  }
+
+  // Near-miss: PEMAIN yang menyalip rival dari belakang dengan jarak
+  // lateral < 55 px — pemain harus lebih cepat dari rival (bukan rival
+  // yang menjauh dari pemain yang diam).
+  for (const other of world.cars) {
+    if (other.isPlayer) continue;
+    const gapAlong = other.distance - player.distance;
+    const gapLat = Math.abs(other.lateral - player.lateral);
+    const closing = player.speed - other.speed > 40;
+    if (gapAlong > 0 && gapAlong < 130 && gapLat < 55 && closing) {
+      if (!player._nearMissed[other.id]) {
+        player._nearMissed[other.id] = true;
+        player.nearMiss += 1;
+        pushFeed(world, 'NEAR-MISS +100');
+      }
+    } else if (Math.abs(gapAlong) > 320) {
+      player._nearMissed[other.id] = false;
+    }
+  }
+
+  // Wrong-way: pemain menghadap jauh dari arah trek.
+  const trackAngle = world.track.points[player.trackIndex]?.angle ?? 0;
+  let diff = player.angle - trackAngle;
+  while (diff > Math.PI) diff -= Math.PI * 2;
+  while (diff < -Math.PI) diff += Math.PI * 2;
+  world.wrongWay = Math.abs(diff) > 1.9 && player.speed > 60;
+
+  // Lap selesai / pit / finish.
+  if (player.distance >= player.nextLapAt) {
+    const lapTime = world.raceTime - player.lapStart;
+    player.lastLapTime = lapTime;
+    if (player.bestLap === null || lapTime < player.bestLap) player.bestLap = lapTime;
+    player.lapStart = world.raceTime;
+    player.nextLapAt += world.track.length;
+    if (player.lap >= TOTAL_LAPS) {
+      world.state = 'finish';
+      const position = racePosition(world);
+      player.score = finishScore(player, position);
+      world.playerFinal = {
+        position,
+        totalTime: +world.raceTime.toFixed(2),
+        bestLap: +(player.bestLap ?? 0).toFixed(2),
+        medal: medalFor(position, true),
+      };
+      pushFeed(world, `FINISH — P${position}`);
+    } else {
+      player.lap += 1;
+      pushFeed(world, `LAP ${player.lap}/${TOTAL_LAPS}`);
+      // Pit stop tiap lap selesai (kecuali lap terakhir).
+      const stopIndex = player.lap - 2; // lap 2 -> stop 0, lap 3 -> stop 1
+      if (stopIndex >= 0 && stopIndex < PIT_ROTATION.length) {
+        // Tier kartu = 1 + berapa kali jalur itu sudah dipilih sebelumnya.
+        world.pitCards = PIT_ROTATION[stopIndex].map((pathId) => ({
+          path: pathId,
+          tier: 1 + (player.picks[pathId] ?? 0),
+        }));
+        world.pitLap = player.lap;
+        world.state = 'pit';
+        pushFeed(world, 'PIT STOP — CHOOSE A TUNE');
+      }
+    }
+  }
+
+  // Rival juga melewati garis (lap mereka, tanpa pit).
+  for (const car of world.cars) {
+    if (car.isPlayer) continue;
+    if (car.distance >= car.nextLapAt) {
+      car.lap += 1;
+      car.nextLapAt += world.track.length;
+    }
+  }
+
+  // Skor live pemain.
+  if (world.state !== 'finish') {
+    player.score = liveScore(player);
+  }
+
+  // Efek visual menua.
+  for (const s of world.skids) s.life -= dt * 0.25;
+  world.skids = world.skids.filter((s) => s.life > 0);
+  for (const s of world.smoke) {
+    s.life -= dt;
+    s.x += s.vx * dt;
+    s.y += s.vy * dt;
+    s.size += 14 * dt;
+  }
+  world.smoke = world.smoke.filter((s) => s.life > 0);
 }

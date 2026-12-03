@@ -1,308 +1,168 @@
-import { TRACK_WIDTH } from "./config.js";
+// Geometri trek: centerline halus dari titik kontrol, progress sepanjang
+// trek, dan penempatan mobil di atasnya. Murni matematika — tanpa DOM,
+// supaya sim-test Node bisa memakainya langsung.
 
 const TAU = Math.PI * 2;
-const SAMPLE_SPACING = 12;
 
-function wrap(value, modulus) {
-  return ((value % modulus) + modulus) % modulus;
+// Selisih sudut terpendek di (-PI, PI].
+export function angleDiff(a, b) {
+  let d = a - b;
+  while (d > Math.PI) d -= TAU;
+  while (d <= -Math.PI) d += TAU;
+  return d;
 }
 
-function angleDifference(from, to) {
-  return wrap(to - from + Math.PI, TAU) - Math.PI;
-}
-
+// Satu titik Catmull-Rom di antara p1..p2 (loop tertutup: titik tetangga dibungkus).
 function catmullRom(p0, p1, p2, p3, t) {
   const t2 = t * t;
   const t3 = t2 * t;
-
-  return {
-    x:
-      0.5 *
-      (2 * p1[0] +
-        (-p0[0] + p2[0]) * t +
-        (2 * p0[0] - 5 * p1[0] + 4 * p2[0] - p3[0]) * t2 +
-        (-p0[0] + 3 * p1[0] - 3 * p2[0] + p3[0]) * t3),
-    y:
-      0.5 *
-      (2 * p1[1] +
-        (-p0[1] + p2[1]) * t +
-        (2 * p0[1] - 5 * p1[1] + 4 * p2[1] - p3[1]) * t2 +
-        (-p0[1] + 3 * p1[1] - 3 * p2[1] + p3[1]) * t3),
-  };
+  const x = 0.5 * ((2 * p1[0]) + (-p0[0] + p2[0]) * t
+    + (2 * p0[0] - 5 * p1[0] + 4 * p2[0] - p3[0]) * t2
+    + (-p0[0] + 3 * p1[0] - 3 * p2[0] + p3[0]) * t3);
+  const y = 0.5 * ((2 * p1[1]) + (-p0[1] + p2[1]) * t
+    + (2 * p0[1] - 5 * p1[1] + 4 * p2[1] - p3[1]) * t2
+    + (-p0[1] + 3 * p1[1] - 3 * p2[1] + p3[1]) * t3);
+  return [x, y];
 }
 
-export function buildTrack(points) {
-  if (!Array.isArray(points) || points.length < 4) {
-    throw new RangeError("A closed track needs at least four control points.");
-  }
-
-  const controls = points.map((point) => {
-    if (
-      !Array.isArray(point) ||
-      !Number.isFinite(point[0]) ||
-      !Number.isFinite(point[1])
-    ) {
-      throw new TypeError("Track points must be finite [x, y] coordinates.");
-    }
-    return [point[0], point[1]];
-  });
-
-  const last = controls[controls.length - 1];
-  if (last[0] === controls[0][0] && last[1] === controls[0][1]) {
-    controls.pop();
-  }
-
-  if (controls.length < 4) {
-    throw new RangeError("A closed track needs four distinct control entries.");
-  }
-
+// Bangun trek siap pakai dari definisi di config.js:
+// sampel centerline tiap ~14 px, lengkap dengan sudut tangen & jarak kumulatif.
+export function buildTrack(def) {
+  const raw = def.points.map(([x, y]) => [x * def.scale, y * def.scale]);
+  const n = raw.length;
   const dense = [];
-  const count = controls.length;
-
-  for (let index = 0; index < count; index += 1) {
-    const p0 = controls[wrap(index - 1, count)];
-    const p1 = controls[index];
-    const p2 = controls[(index + 1) % count];
-    const p3 = controls[(index + 2) % count];
-    const chord = Math.hypot(p2[0] - p1[0], p2[1] - p1[1]);
-    const neighbors =
-      Math.hypot(p1[0] - p0[0], p1[1] - p0[1]) +
-      Math.hypot(p3[0] - p2[0], p3[1] - p2[1]);
-    const subdivisions = Math.max(
-      24,
-      Math.ceil((chord + neighbors * 0.2) / 4),
-    );
-
-    for (let step = 0; step < subdivisions; step += 1) {
-      dense.push(catmullRom(p0, p1, p2, p3, step / subdivisions));
+  const STEPS_PER_SPAN = 48; // rapat: jarak antar-titik padat (~12 px)
+  // harus di bawah jarak resample supaya hasil akhirnya seragam.
+  for (let i = 0; i < n; i++) {
+    const p0 = raw[(i - 1 + n) % n];
+    const p1 = raw[i];
+    const p2 = raw[(i + 1) % n];
+    const p3 = raw[(i + 2) % n];
+    for (let k = 0; k < STEPS_PER_SPAN; k++) {
+      dense.push(catmullRom(p0, p1, p2, p3, k / STEPS_PER_SPAN));
     }
   }
-
-  dense.push({ x: dense[0].x, y: dense[0].y });
-
-  const denseCumulative = [0];
-  for (let index = 1; index < dense.length; index += 1) {
-    denseCumulative.push(
-      denseCumulative[index - 1] +
-        Math.hypot(
-          dense[index].x - dense[index - 1].x,
-          dense[index].y - dense[index - 1].y,
-        ),
-    );
-  }
-
-  const denseLength = denseCumulative[denseCumulative.length - 1];
-  if (!(denseLength > 1)) {
-    throw new RangeError("The track must have a nonzero length.");
-  }
-
-  const sampleCount = Math.max(16, Math.ceil(denseLength / SAMPLE_SPACING));
-  const spacing = denseLength / sampleCount;
-  const sampled = [];
-  let cursor = 0;
-
-  for (let index = 0; index < sampleCount; index += 1) {
-    const distance = index * spacing;
-
-    while (
-      cursor < dense.length - 2 &&
-      denseCumulative[cursor + 1] < distance
-    ) {
-      cursor += 1;
+  // Resample dengan jarak seragam supaya progress == jarak tempuh.
+  // (acc dikurangi step, bukan di-nol-kan: kalau tidak, sisanya hilang
+  // dan jarak antar-sampel jadi ~25 px, bukan 14 px — petunjuk indeks
+  // mobil lalu menunjuk ruas yang salah.)
+  const step = 14;
+  const pts = [];
+  let acc = 0;
+  let prev = dense[0];
+  pts.push({ x: prev[0], y: prev[1], s: 0, angle: 0 });
+  for (let i = 1; i <= dense.length; i++) {
+    const p = dense[i % dense.length];
+    const dx = p[0] - prev[0];
+    const dy = p[1] - prev[1];
+    acc += Math.hypot(dx, dy);
+    prev = p;
+    if (acc >= step) {
+      acc -= step;
+      pts.push({ x: p[0], y: p[1], s: 0, angle: 0 });
     }
-
-    const a = dense[cursor];
-    const b = dense[cursor + 1];
-    const length = denseCumulative[cursor + 1] - denseCumulative[cursor];
-    const fraction =
-      length > 0 ? (distance - denseCumulative[cursor]) / length : 0;
-
-    sampled.push({
-      x: a.x + (b.x - a.x) * fraction,
-      y: a.y + (b.y - a.y) * fraction,
-      angle: 0,
-      curvature: 0,
-    });
   }
-
-  const cumulative = [0];
-  for (let index = 0; index < sampled.length; index += 1) {
-    const a = sampled[index];
-    const b = sampled[(index + 1) % sampled.length];
-
-    cumulative.push(
-      cumulative[index] + Math.hypot(b.x - a.x, b.y - a.y),
-    );
+  // Jarak kumulatif + sudut tangen tiap sampel.
+  let total = 0;
+  for (let i = 0; i < pts.length; i++) {
+    const a = pts[i];
+    const b = pts[(i + 1) % pts.length];
+    const seg = Math.hypot(b.x - a.x, b.y - a.y);
+    a.s = total;
+    a.angle = Math.atan2(b.y - a.y, b.x - a.x);
+    total += seg;
   }
-
-  const totalLength = cumulative[cumulative.length - 1];
-
-  for (let index = 0; index < sampled.length; index += 1) {
-    const previous = sampled[wrap(index - 1, sampled.length)];
-    const next = sampled[(index + 1) % sampled.length];
-    sampled[index].angle = Math.atan2(
-      next.y - previous.y,
-      next.x - previous.x,
-    );
-  }
-
-  for (let index = 0; index < sampled.length; index += 1) {
-    const previousIndex = wrap(index - 1, sampled.length);
-    const nextIndex = (index + 1) % sampled.length;
-    const previous = sampled[previousIndex];
-    const next = sampled[nextIndex];
-    const previousLength =
-      cumulative[previousIndex + 1] - cumulative[previousIndex];
-    const nextLength = cumulative[index + 1] - cumulative[index];
-
-    sampled[index].curvature =
-      angleDifference(previous.angle, next.angle) /
-      Math.max(0.001, previousLength + nextLength);
-  }
-
   return {
-    points: controls,
-    sampled,
-    cumulative,
-    cumulativeDistances: cumulative,
-    totalLength,
-    spacing: totalLength / sampled.length,
-    width: TRACK_WIDTH,
+    id: def.id,
+    name: def.name,
+    tagline: def.tagline,
+    halfWidth: def.halfWidth,
+    ground: def.ground,
+    groundAlt: def.groundAlt,
+    wall: def.wall,
+    pads: def.pads,
+    points: pts,
+    length: total,
+    spacing: total / pts.length,
   };
 }
 
-function projectSegment(track, x, y, index) {
-  const sampled = track.sampled;
-  const a = sampled[index];
-  const b = sampled[(index + 1) % sampled.length];
-  const dx = b.x - a.x;
-  const dy = b.y - a.y;
-  const lengthSquared = dx * dx + dy * dy;
-  const t =
-    lengthSquared > 0
-      ? Math.max(
-          0,
-          Math.min(1, ((x - a.x) * dx + (y - a.y) * dy) / lengthSquared),
-        )
-      : 0;
-
-  const px = a.x + dx * t;
-  const py = a.y + dy * t;
-  const errorX = x - px;
-  const errorY = y - py;
-  const segmentLength = Math.sqrt(lengthSquared);
-  const angle = segmentLength > 0 ? Math.atan2(dy, dx) : a.angle;
-  const distance =
-    track.cumulative[index] +
-    (track.cumulative[index + 1] - track.cumulative[index]) * t;
-
-  return {
-    index,
-    t,
-    dist: Math.hypot(errorX, errorY),
-    lateral: -Math.sin(angle) * errorX + Math.cos(angle) * errorY,
-    distance,
-    point: {
-      x: px,
-      y: py,
-      angle,
-      curvature: a.curvature + (b.curvature - a.curvature) * t,
-      distance,
-    },
-  };
+// Titik + sudut trek pada jarak s (dibungkus ke panjang loop).
+export function trackPointAt(track, s) {
+  const L = track.length;
+  let d = ((s % L) + L) % L;
+  const pts = track.points;
+  // Pencarian biner pada jarak kumulatif.
+  let lo = 0;
+  let hi = pts.length - 1;
+  while (lo < hi) {
+    const mid = (lo + hi + 1) >> 1;
+    if (pts[mid].s <= d) lo = mid;
+    else hi = mid - 1;
+  }
+  const a = pts[lo];
+  const b = pts[(lo + 1) % pts.length];
+  const segLen = (lo === pts.length - 1) ? L - a.s : b.s - a.s;
+  const t = segLen > 0 ? (d - a.s) / segLen : 0;
+  const x = a.x + (b.x - a.x) * t;
+  const y = a.y + (b.y - a.y) * t;
+  return { x, y, angle: a.angle + angleDiff(b.angle, a.angle) * t, s: d };
 }
 
-export function nearestOnTrack(track, x, y, hintIndex = -1) {
-  if (!Number.isFinite(x) || !Number.isFinite(y)) {
-    throw new TypeError("Track queries require finite coordinates.");
+// Kelengkungan (radian per px) di sekitar jarak s: beda sudut dua titik
+// yang dipisah 300 px, dibagi jaraknya. Dipakai bot & AI untuk mengerem.
+export function curvatureAt(track, s) {
+  const a = trackPointAt(track, s + 120);
+  const b = trackPointAt(track, s + 420);
+  return Math.abs(angleDiff(b.angle, a.angle)) / 300;
+}
+
+// Lokasi terdekat sebuah posisi (x, y) pada centerline, dicari di jendela
+// sekitar petunjuk indeks terakhir supaya tidak lompat ke ruas sejajar.
+// Mengembalikan { s, lateral, angle, index, dist }.
+export function locateOnTrack(track, x, y, hint = 0) {
+  const pts = track.points;
+  const n = pts.length;
+  const WINDOW = 90;
+  let best = -1;
+  let bestD2 = Infinity;
+  for (let k = -WINDOW; k <= WINDOW; k++) {
+    const i = (((hint + k) % n) + n) % n;
+    const p = pts[i];
+    const dx = p.x - x;
+    const dy = p.y - y;
+    const d2 = dx * dx + dy * dy;
+    if (d2 < bestD2) {
+      bestD2 = d2;
+      best = i;
+    }
   }
-
-  const count = track.sampled.length;
-  const hasHint =
-    Number.isInteger(hintIndex) && hintIndex >= 0 && hintIndex < count;
-  let best = null;
-
-  if (hasHint) {
-    const radius = Math.min(32, Math.floor((count - 1) / 2));
-
-    for (let offset = -radius; offset <= radius; offset += 1) {
-      const index = wrap(hintIndex + offset, count);
-      const candidate = projectSegment(track, x, y, index);
-      if (best === null || candidate.dist < best.dist) {
-        best = candidate;
+  // Bila terlalu jauh dari jendela (mobil terlempar), cari di seluruh trek.
+  if (bestD2 > 220 * 220) {
+    for (let i = 0; i < n; i++) {
+      const p = pts[i];
+      const dx = p.x - x;
+      const dy = p.y - y;
+      const d2 = dx * dx + dy * dy;
+      if (d2 < bestD2) {
+        bestD2 = d2;
+        best = i;
       }
     }
   }
-
-  if (
-    !hasHint ||
-    best === null ||
-    best.dist > Math.max(180, track.width || TRACK_WIDTH)
-  ) {
-    for (let index = 0; index < count; index += 1) {
-      const candidate = projectSegment(track, x, y, index);
-      if (best === null || candidate.dist < best.dist) {
-        best = candidate;
-      }
-    }
-  }
-
-  return best;
-}
-
-export function trackPointAt(track, distance) {
-  const wrappedDistance = wrap(
-    Number.isFinite(distance) ? distance : 0,
-    track.totalLength,
-  );
-  const cumulative = track.cumulative;
-  let low = 0;
-  let high = track.sampled.length;
-
-  while (low + 1 < high) {
-    const middle = (low + high) >>> 1;
-    if (cumulative[middle] <= wrappedDistance) {
-      low = middle;
-    } else {
-      high = middle;
-    }
-  }
-
-  const a = track.sampled[low];
-  const b = track.sampled[(low + 1) % track.sampled.length];
-  const length = cumulative[low + 1] - cumulative[low];
-  const fraction =
-    length > 0 ? (wrappedDistance - cumulative[low]) / length : 0;
-
-  return {
-    x: a.x + (b.x - a.x) * fraction,
-    y: a.y + (b.y - a.y) * fraction,
-    angle: a.angle + angleDifference(a.angle, b.angle) * fraction,
-    curvature: a.curvature + (b.curvature - a.curvature) * fraction,
-    index: low,
-    distance: wrappedDistance,
-  };
-}
-
-export function progressDelta(track, prevIndex, newIndex) {
-  const count = track.sampled.length;
-
-  if (
-    !Number.isInteger(prevIndex) ||
-    !Number.isInteger(newIndex) ||
-    prevIndex < 0 ||
-    newIndex < 0 ||
-    prevIndex >= count ||
-    newIndex >= count
-  ) {
-    return 0;
-  }
-
-  let delta = track.cumulative[newIndex] - track.cumulative[prevIndex];
-  const halfLength = track.totalLength / 2;
-
-  if (delta > halfLength) delta -= track.totalLength;
-  if (delta < -halfLength) delta += track.totalLength;
-
-  return delta;
+  // Proyeksi halus ke segmen best -> best+1 untuk s & lateral yang mulus.
+  const a = pts[best];
+  const b = pts[(best + 1) % n];
+  const abx = b.x - a.x;
+  const aby = b.y - a.y;
+  const segLen2 = abx * abx + aby * aby;
+  let t = segLen2 > 0 ? ((x - a.x) * abx + (y - a.y) * aby) / segLen2 : 0;
+  t = Math.max(0, Math.min(1, t));
+  const px = a.x + abx * t;
+  const py = a.y + aby * t;
+  const segLen = Math.sqrt(segLen2);
+  const s = a.s + segLen * t;
+  // Lateral: positif bila mobil di kiri arah jalan.
+  const lateral = (x - px) * -Math.sin(a.angle) + (y - py) * Math.cos(a.angle);
+  return { s, lateral, angle: a.angle, index: best, dist: Math.hypot(x - px, y - py) };
 }

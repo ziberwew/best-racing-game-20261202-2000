@@ -1,104 +1,111 @@
-// CRIMSON CANYON GP — keyboard + mouse input (no DOM access at import time).
-// The main loop also keeps its own held-keys set; this module is the input
-// object the simulation reads: held directions plus one-frame edge flags
-// (boostEdge, restartEdge, pitPick, mouseEdge) cleared by update().
-const KEY_MAP = {
-  ArrowUp: "up",
-  KeyW: "up",
-  ArrowDown: "down",
-  KeyS: "down",
-  ArrowLeft: "left",
-  KeyA: "left",
-  ArrowRight: "right",
-  KeyD: "right",
-  Space: "boost",
+// Input keyboard + mouse untuk browser. Menghasilkan snapshot yang sama
+// dengan yang dipakai sim-test (up/down/left/right/boost/boostEdge/
+// anyEdge/pitPick/restartEdge) supaya dunia game & tes berbicara satu bahasa.
+
+// Tombol yang dikenali (code dari KeyboardEvent).
+const KEYMAP = {
+  ArrowUp: 'up', KeyW: 'up',
+  ArrowDown: 'down', KeyS: 'down',
+  ArrowLeft: 'left', KeyA: 'left',
+  ArrowRight: 'right', KeyR: 'right',
+  Space: 'boost',
 };
 
-export function createInput() {
-  const input = {
-    up: false,
-    down: false,
-    left: false,
-    right: false,
-    boost: false,
-    boostEdge: false,
-    anyEdge: false,
-    pitPick: -1,
-    restartEdge: false,
-    mouseX: -1,
-    mouseY: -1,
-    mouseEdge: false,
-    _attached: false,
-    _canvas: null,
-
-    attach(canvas) {
-      if (this._attached || !canvas || typeof window === "undefined") return;
-      this._attached = true;
-      this._canvas = canvas;
-      window.addEventListener("keydown", (event) => {
-        const field = KEY_MAP[event.code];
-        if (field) {
-          if (!event.repeat) {
-            if (field === "boost") this.boostEdge = true;
-            this.anyEdge = true;
-          }
-          this[field] = true;
-        }
-        if (event.code === "KeyR" && !event.repeat) {
-          this.restartEdge = true;
-          this.anyEdge = true;
-        }
-        const pit = /^(?:Digit|Numpad)([1-3])$/.exec(event.code);
-        if (pit && !event.repeat) {
-          this.pitPick = Number(pit[1]) - 1;
-          this.anyEdge = true;
-        }
-      });
-      window.addEventListener("keyup", (event) => {
-        const field = KEY_MAP[event.code];
-        if (field) this[field] = false;
-      });
-      window.addEventListener("blur", () => {
-        this.up = this.down = this.left = this.right = this.boost = false;
-      });
-      canvas.addEventListener("pointermove", (event) => {
-        const bounds = canvas.getBoundingClientRect();
-        this.mouseX = (event.clientX - bounds.left) * canvas.width / Math.max(1, bounds.width);
-        this.mouseY = (event.clientY - bounds.top) * canvas.height / Math.max(1, bounds.height);
-      });
-      canvas.addEventListener("pointerdown", (event) => {
-        const bounds = canvas.getBoundingClientRect();
-        this.mouseX = (event.clientX - bounds.left) * canvas.width / Math.max(1, bounds.width);
-        this.mouseY = (event.clientY - bounds.top) * canvas.height / Math.max(1, bounds.height);
-        this.mouseEdge = true;
-        this.anyEdge = true;
-      });
-      canvas.addEventListener("pointerleave", () => {
-        this.mouseX = -1;
-        this.mouseY = -1;
-      });
-    },
-
-    update() {
-      this.boostEdge = false;
-      this.anyEdge = false;
-      this.pitPick = -1;
-      this.restartEdge = false;
-      this.mouseEdge = false;
-    },
+// Snapshot kosong: tidak ada tombol ditekan.
+export function emptyInput() {
+  return {
+    up: false, down: false, left: false, right: false,
+    boost: false, boostEdge: false, anyEdge: false,
+    pitPick: null, restartEdge: false,
   };
-  return input;
 }
 
-// Build an input object from a plain state (used by headless tests).
-export function keysFromState(state) {
-  const input = createInput();
-  if (!state) return input;
-  for (const key of ["up", "down", "left", "right", "boost"]) {
-    input[key] = Boolean(state[key]);
+export function createInput() {
+  const held = { up: false, down: false, left: false, right: false, boost: false };
+  let boostEdge = false;
+  let anyEdge = false;
+  let restartEdge = false;
+  let pitPick = null;
+  let lastClick = null;
+  let trackKey = null; // '1' / '2' saat countdown (ganti sirkuit)
+  let chassisKey = false; // 'C' saat countdown (ganti chassis)
+
+  function onKeyDown(e) {
+    const name = KEYMAP[e.code];
+    if (name) {
+      if (!held[name]) {
+        if (name === 'boost') boostEdge = true;
+        anyEdge = true;
+      }
+      held[name] = true;
+      e.preventDefault();
+      return;
+    }
+    if (e.code === 'KeyR') {
+      restartEdge = true;
+      anyEdge = true;
+      e.preventDefault();
+    } else if (e.code === 'Digit1' || e.code === 'Digit2' || e.code === 'Digit3') {
+      // Pit: pilih kartu 1-3. Countdown: 1/2 juga ganti sirkuit (dibaca
+      // main.js lewat consumeMeta, sesuai state saat itu).
+      pitPick = Number(e.code.slice(-1)) - 1;
+      anyEdge = true;
+    }
+    if (e.code === 'KeyC') {
+      chassisKey = true;
+      anyEdge = true;
+    }
+    if (e.code === 'Digit1' || e.code === 'Digit2') {
+      trackKey = e.code === 'Digit1' ? 'canyon' : 'ridge';
+    }
   }
-  input.boostEdge = Boolean(state.boostEdge);
-  input.pitPick = Number.isInteger(state.pitPick) ? state.pitPick : -1;
-  input.restartEdge = Boolean(state.restartEdge);
-  return input;
+
+  function onKeyUp(e) {
+    const name = KEYMAP[e.code];
+    if (name) held[name] = false;
+  }
+
+  function onMouseDown(e) {
+    lastClick = { x: e.offsetX, y: e.offsetY };
+    anyEdge = true;
+  }
+
+  // Pasang listener pada window + canvas. Kembalikan pelepasnya.
+  function attach(canvas) {
+    window.addEventListener('keydown', onKeyDown);
+    window.addEventListener('keyup', onKeyUp);
+    if (canvas) canvas.addEventListener('mousedown', onMouseDown);
+    return () => {
+      window.removeEventListener('keydown', onKeyDown);
+      window.removeEventListener('keyup', onKeyUp);
+      if (canvas) canvas.removeEventListener('mousedown', onMouseDown);
+    };
+  }
+
+  // Ambil snapshot sekali per frame; edge dikonsumsi (sekali baca).
+  function read() {
+    const snap = {
+      ...held,
+      boostEdge,
+      anyEdge,
+      pitPick,
+      restartEdge,
+    };
+    boostEdge = false;
+    anyEdge = false;
+    restartEdge = false;
+    pitPick = null;
+    return snap;
+  }
+
+  // Pilihan sekali-tekan di luar snapshot (countdown): dibaca main.js.
+  function consumeMeta() {
+    const out = { trackKey, chassisKey, click: lastClick };
+    trackKey = null;
+    chassisKey = false;
+    lastClick = null;
+    return out;
+  }
+
+  return { attach, read, consumeMeta, held };
 }

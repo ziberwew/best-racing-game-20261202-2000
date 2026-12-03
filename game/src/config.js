@@ -1,258 +1,152 @@
-export const VIEW = { width: 1280, height: 720 };
-export const STEP = 1 / 60;
-export const LAPS = 3;
-export const TRACK_WIDTH = 170;
-export const BASE_SPEED = 480;
+// CRIMSON CANYON GP — tuning & content constants.
+// Ditulis ulang dari nol di sesi rewrite (bukan salinan): angka-angka di sini
+// mengikuti desain di WINNER-PATTERN.md (2 sirkuit, 8 mobil, 3 chassis,
+// slipstream +12%, drift-boost, pit-draft 5 jalur tuning, 3 lap).
 
-export const TRACK_POINTS = [
-  [650, 250],
-  [1700, 250],
-  [2750, 250],
-  [3250, 410],
-  [3350, 690],
-  [3000, 940],
-  [2420, 1040],
-  [2720, 1310],
-  [3260, 1560],
-  [3020, 2010],
-  [2400, 2150],
-  [1740, 2020],
-  [1340, 1570],
-  [1110, 1800],
-  [760, 1450],
-  [310, 1590],
-  [250, 850],
-  [420, 350],
-];
+export const VIEW_W = 1280;
+export const VIEW_H = 720;
+export const TOTAL_LAPS = 3;
+export const CAR_COUNT = 8;
+export const COUNTDOWN_SECONDS = 3.0;
+export const DEFAULT_SEED = 20261202;
 
-// EMBER RIDGE — second circuit: shorter straights, a right hairpin, esses
-// and a bottom-left chicane, so it rewards earlier braking than the Canyon
-// Loop's long sweepers. Same world bounds, no self-intersection, arms kept
-// >200 px apart so lap projection never jumps between arms.
-export const TRACK_POINTS_RIDGE = [
-  [700, 1950],
-  [1800, 2050],
-  [2900, 1950],
-  [3300, 1600],
-  [3150, 1200],
-  [2700, 950],
-  [2900, 600],
-  [2400, 400],
-  [1800, 280],
-  [1200, 350],
-  [700, 600],
-  [900, 1000],
-  [500, 1300],
-  [750, 1500],
-  [450, 1750],
-];
+// --- Fisika (satuan: piksel & detik, dunia top-down) ---
+export const TOP_SPEED = 335; // px/detik, Dart di lintasan lurus
+export const ACCEL = 215; // px/detik^2 saat gas penuh
+export const BRAKE = 460; // px/detik^2 saat rem
+export const REVERSE_MAX = 90; // mundur tercepat
+export const TURN_RATE = 2.75; // rad/detik pada kecepatan sedang
+export const CORNER_LAT_ACCEL = 300; // px/detik^2, batas menikung (v = sqrt(a/kappa))
+export const ROLL_DRAG = 0.06; // kehilangan kecepatan per detik tanpa gas
+export const OFFTRACK_DRAG = 150; // hambatan ekstra di tanah (jalan pintas)
+export const OFFTRACK_GRIP = 0.55; // pengali grip di luar aspal
 
-export const TRACKS = [
-  { id: "canyon", name: "CRIMSON CANYON", points: TRACK_POINTS },
-  { id: "ridge", name: "EMBER RIDGE", points: TRACK_POINTS_RIDGE },
-];
+// --- Drift & boost ---
+export const DRIFT_MIN_SPEED = 170;
+export const DRIFT_MIN_STEER = 0.78;
+export const DRIFT_BOOST_GAIN = 26; // meter boost per detik saat drift
+export const DRIFT_SCRUB_BASE = 260; // px/detik^2 yang terkikis saat drift (skala grip)
+export const BOOST_CAP_BASE = 100;
+export const BOOST_DRAIN = 42; // meter per detik saat boost aktif
+export const BOOST_MIN_START = 25; // meter minimal untuk menyalakan boost
+export const BOOST_MULT = 1.32; // +32% kecepatan saat boost
+export const BOOST_PAD_GAIN = 40; // meter dari tiap pad di trek
 
-// Selectable player chassis: real handling tradeoffs, applied on top of pit
-// tuning. DART is the balanced baseline; KESTREL trades top speed for
-// acceleration/grip (later braking, quicker exits); LANCER trades accel/grip
-// for top speed (earlier braking, faster straights).
-export const CHASSIS = [
-  { id: "dart", name: "CRIMSON DART", desc: "Balanced speed and corners", tradeoff: "Baseline handling", topSpeed: 1.0, accel: 1.0, grip: 1.0, shape: "dart" },
-  { id: "kestrel", name: "CRIMSON KESTREL", desc: "Quick exits, tighter cornering", tradeoff: "−5% speed · +8% accel/grip", topSpeed: 0.95, accel: 1.08, grip: 1.08, shape: "kestrel" },
-  { id: "lancer", name: "CRIMSON LANCER", desc: "Higher speed; earlier braking", tradeoff: "+7% speed · −8% accel/grip", topSpeed: 1.07, accel: 0.92, grip: 0.92, shape: "lancer" },
-];
+// --- Slipstream ---
+export const SLIP_RANGE = 260; // px di belakang rival
+export const SLIP_LATERAL = 70; // px simpangan lateral maksimal
+export const SLIP_MULT = 1.12; // +12% kecepatan saat tuck-in
+export const SLIP_OVERTAKE_BONUS = 150;
 
+// --- Rubber-banding: field tetap rapat sepanjang balapan ---
+export const RUBBER_GAP = 700; // px
+export const RUBBER_AHEAD = 0.92; // rival jauh di depan melambat
+export const RUBBER_BEHIND = 1.1; // rival jauh di belakang mengejar
+
+// --- Skor ---
+export const SCORE_OVERTAKE = 150;
+export const SCORE_NEAR_MISS = 100;
+export const SCORE_FINISH_BONUS = 1200;
+export const SCORE_PER_SPOT = 250;
+export const SCORE_BEST_LAP_BASE = 45; // detik referensi bonus best lap
+export const SCORE_BEST_LAP_RATE = 40;
+
+// --- Sirkuit ---
+// Titik kontrol (loop tertutup, y ke bawah). buildTrack() menghaluskannya
+// dengan Catmull-Rom lalu mengukur panjang totalnya.
+export const TRACKS = {
+  canyon: {
+    id: 'canyon',
+    name: 'CANYON LOOP',
+    tagline: 'Hairpin, esses & chicane di tebing terracotta',
+    scale: 1.5,
+    halfWidth: 58,
+    points: [
+      [1100, 1560], [1850, 1560], [2350, 1480],
+      [2620, 1180], [2660, 820], [2400, 520], [1980, 380],
+      [1620, 330], [1380, 470], [1120, 340], [760, 380],
+      [480, 560], [380, 900], [420, 1180], [560, 1380], [420, 1560],
+    ],
+    pads: [0.16, 0.52, 0.84],
+    ground: '#3a2a22',
+    groundAlt: '#453227',
+    wall: '#8a4a32',
+  },
+  ridge: {
+    id: 'ridge',
+    name: 'EMBER RIDGE',
+    tagline: 'Sweeper cepat di punggung bukit bara',
+    scale: 1.65,
+    halfWidth: 58,
+    points: [
+      [1300, 1450], [2000, 1400], [2400, 1150],
+      [2450, 750], [2100, 480], [1600, 420], [1150, 620],
+      [800, 480], [480, 700], [420, 1050], [480, 1300], [500, 1450],
+    ],
+    pads: [0.2, 0.58, 0.86],
+    ground: '#33261f',
+    groundAlt: '#3d2d24',
+    wall: '#7d4430',
+  },
+};
+
+// --- Chassis pemain (pengali di atas tuning pit) ---
+export const CHASSIS = {
+  dart: {
+    id: 'dart', name: 'DART', top: 1.0, accel: 1.0, grip: 1.0,
+    color: '#ff2e63', blurb: 'Baseline seimbang — tanpa kelemahan',
+    silhouette: 'wedge',
+  },
+  kestrel: {
+    id: 'kestrel', name: 'KESTREL', top: 0.95, accel: 1.08, grip: 1.08,
+    color: '#39c6d6', blurb: 'Grip & akselerasi +8% — top speed -5%',
+    silhouette: 'rounded',
+  },
+  lancer: {
+    id: 'lancer', name: 'LANCER', top: 1.07, accel: 0.92, grip: 0.92,
+    color: '#ffd23d', blurb: 'Top speed +7% — grip & akselerasi -8%',
+    silhouette: 'long',
+  },
+};
+export const CHASSIS_ORDER = ['dart', 'kestrel', 'lancer'];
+
+// --- Rival AI: 7 pembalap dengan pace & warna berbeda ---
 export const RIVALS = [
-  {
-    name: "Ash Vega",
-    color: "#f27648",
-    number: 7,
-    pace: 0.99,
-    offset: -38,
-    shape: "dart",
-  },
-  {
-    name: "Teal Talon",
-    color: "#37d5c6",
-    number: 22,
-    pace: 1.03,
-    offset: 38,
-    shape: "wedge",
-  },
-  {
-    name: "Sable Fox",
-    color: "#aa94ef",
-    number: 31,
-    pace: 0.98,
-    offset: -16,
-    shape: "pod",
-  },
-  {
-    name: "Gold Rush",
-    color: "#f8ce59",
-    number: 46,
-    pace: 1.01,
-    offset: 51,
-    shape: "arrow",
-  },
-  {
-    name: "Copper Kite",
-    color: "#de976c",
-    number: 58,
-    pace: 0.96,
-    offset: -52,
-    shape: "blade",
-  },
-  {
-    name: "Dusk Nova",
-    color: "#ed83ba",
-    number: 64,
-    pace: 1,
-    offset: 16,
-    shape: "comet",
-  },
-  {
-    name: "Cobalt Comet",
-    color: "#699fff",
-    number: 83,
-    pace: 0.94,
-    offset: -31,
-    shape: "bolt",
-  },
+  { id: 'vex', name: 'VEX', color: '#e2483a', pace: 0.988 },
+  { id: 'nova', name: 'NOVA', color: '#ff9a3d', pace: 0.978 },
+  { id: 'orin', name: 'ORIN', color: '#ffd23d', pace: 0.968 },
+  { id: 'kai', name: 'KAI', color: '#57d977', pace: 0.958 },
+  { id: 'mira', name: 'MIRA', color: '#39c6d6', pace: 0.948 },
+  { id: 'sol', name: 'SOL', color: '#5b8cff', pace: 0.938 },
+  { id: 'ash', name: 'ASH', color: '#b678f0', pace: 0.928 },
 ];
 
-export const TUNING_TRACKS = [
-  {
-    id: "topspeed",
-    stat: "topSpeed",
-    name: "TOP SPEED",
-    desc: "Raise maximum road speed.",
-    perTier: 0.06,
-    tiers: 5,
-  },
-  {
-    id: "accel",
-    stat: "accel",
-    name: "ACCELERATION",
-    desc: "Pull harder out of every canyon corner.",
-    perTier: 0.06,
-    tiers: 5,
-  },
-  {
-    id: "grip",
-    stat: "grip",
-    name: "CANYON GRIP",
-    desc: "Sharpen steering and recover slides faster.",
-    perTier: 0.06,
-    tiers: 5,
-  },
-  {
-    id: "boost",
-    stat: "boostCap",
-    name: "BOOST TANK",
-    desc: "Store more energy in each full boost meter.",
-    perTier: 0.06,
-    tiers: 5,
-  },
-  {
-    id: "slip",
-    stat: "slip",
-    name: "SLIPSTREAM",
-    desc: "Catch a draft farther away and lock on faster.",
-    perTier: 0.06,
-    tiers: 5,
-  },
+// --- Jalur tuning pit-draft: 5 jalur, tier naik tiap kali dipilih ---
+export const TUNING_PATHS = {
+  topspeed: { id: 'topspeed', name: 'TOP SPEED', stat: 'top', perTier: 0.06, desc: '+6% top speed' },
+  accel: { id: 'accel', name: 'ACCELERATION', stat: 'accel', perTier: 0.07, desc: '+7% akselerasi' },
+  grip: { id: 'grip', name: 'CANYON GRIP', stat: 'grip', perTier: 0.06, desc: '+6% grip menikung' },
+  boost: { id: 'boost', name: 'BOOST TANK', stat: 'boostCap', perTier: 0.2, desc: '+20 kapasitas boost' },
+  slip: { id: 'slip', name: 'SLIPSTREAM', stat: 'slip', perTier: 0.04, desc: '+4% efek slipstream' },
+};
+// Kartu yang ditawarkan tiap pit stop (lap 1 -> tiga pertama, lap 2 -> tiga berikut).
+export const PIT_ROTATION = [
+  ['topspeed', 'grip', 'boost'],
+  ['accel', 'slip', 'topspeed'],
 ];
 
-const ROMAN_TIERS = ["I", "II", "III", "IV", "V"];
-
-export const PIT_CARDS = TUNING_TRACKS.flatMap((track) =>
-  Array.from({ length: track.tiers }, (_, index) => {
-    const tier = index + 1;
-    return {
-      id: track.id,
-      key: `${track.id}-${tier}`,
-      stat: track.stat,
-      tier,
-      name: `${track.name} ${ROMAN_TIERS[index]}`,
-      desc: `${track.desc} +6% this tier; +${tier * 6}% total.`,
-      perTier: track.perTier,
-      bonus: track.perTier,
-      multiplier: 1 + tier * track.perTier,
-    };
-  }),
-);
-
-export const BOOST = {
-  max: 100,
-  gainDrift: 34,
-  gainPad: 45,
-  cost: 42,
-  mult: 1.38,
-  minUse: 25,
-  padCooldown: 1.5,
+// --- Palet seni "ember-dusk canyon" ---
+export const PALETTE = {
+  asphalt: '#26232e',
+  asphaltEdge: '#c9a227',
+  centerDash: '#e8c95a',
+  dirt: '#6b4a33',
+  checkerA: '#f2f2f2',
+  checkerB: '#181818',
+  hudPanel: 'rgba(12, 10, 18, 0.72)',
+  hudText: '#f5eeda',
+  hudDim: '#b9ac8f',
+  accent: '#ffb03a',
+  boost: '#ff7847',
+  slip: '#7de3ff',
 };
-
-export const SLIP = {
-  range: 130,
-  lateral: 46,
-  lockTime: 1.2,
-  mult: 1.12,
-};
-
-export const PHYSICS = {
-  accel: 340,
-  brake: 520,
-  reverseMax: 120,
-  drag: 0.55,
-  gripBase: 3.4,
-  steerBase: 2.6,
-  driftSteer: 3.4,
-  dirtMax: 0.55,
-  wallLoss: 0.55,
-};
-
-export const SCORING = {
-  overtake: 150,
-  nearMiss: 100,
-  lapBonus: 500,
-  winBonus: 2000,
-};
-
-// Maximum finishing position awarded each medal.
-export const MEDALS = {
-  gold: 1,
-  silver: 3,
-  bronze: 8,
-};
-
-export const COLORS = {
-  asphalt: "#292a30",
-  asphaltLight: "#34343a",
-  edge: "#e7b958",
-  edgeGold: "#e7b958",
-  gold: "#f5ca6b",
-  canyon: "#a84f3a",
-  canyonDark: "#65392f",
-  canyonLight: "#d27a4d",
-  canyonShadow: "#422f31",
-  sky: "#315e68",
-  skyTop: "#244f61",
-  skyBottom: "#edba71",
-  kerb: "#f1cf93",
-  kerbDark: "#9b443a",
-  sand: "#bd7952",
-  dirt: "#ad6847",
-  teal: "#48d2bf",
-  ember: "#ff7952",
-  ink: "#191c25",
-  white: "#fff1d5",
-  smoke: "#cec2b1",
-};
-
-export const EVENT_LAP = 1;
-export const EVENT_FINISH = 2;
-export const EVENT_OVERTAKE = 4;
-export const EVENT_PIT = 8;
-export const EVENT_BOOST = 16;
-export const EVENT_DRIFT = 32;
